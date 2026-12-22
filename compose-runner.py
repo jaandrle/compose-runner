@@ -25,6 +25,7 @@ LOCALE_DIR = Path("/usr/share/X11/locale")
 HOME = Path.home()
 DATA = Path(os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share")))
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config")))
+BIN = Path(os.environ.get("XDG_BIN_HOME", str(HOME / ".local/bin")))
 KEYS = re.compile(r"<([^>]+)>")
 RULE = re.compile(r'^\s*((?:<[^>]+>\s*)+)\s*:\s*"((?:[^"\\]|\\.)*)"\s*([^#]*)(?:#\s*(.*))?$')
 INCLUDE = re.compile(r'^\s*include\s+"([^"]+)"')
@@ -294,9 +295,15 @@ def serve(path):
 	GLib.MainLoop().run()
 
 
-def installed_files():
+def command_name(name=None):
+	"""The command name for --install and --uninstall."""
+	return name or Path(sys.argv[0]).stem or "compose-runner"
+
+
+def installed_files(name=None):
 	"""Every file --install creates and --uninstall removes."""
-	return (DATA / "compose-runner" / "compose-runner.py",
+	target = BIN / command_name(name)
+	return (target,
 			DATA / "krunner/dbusplugins" / f"{SERVICE}.desktop",
 			DATA / "dbus-1/services" / f"{SERVICE}.service")
 
@@ -314,13 +321,40 @@ def check_requirements():
 		sys.exit(f"Not installed, {PYTHON} is missing requirements: {error[0]}\n{REQUIREMENTS}")
 
 
-def install():
+def is_our_script(path):
+	"""True when the file at path is a copy of this script."""
+	try:
+		return SERVICE in path.read_text(encoding="utf-8", errors="replace")[:2048]
+	except OSError:
+		return False
+
+
+def remove_legacy():
+	"""Remove the script of an older install below DATA."""
+	legacy = DATA / "compose-runner" / "compose-runner.py"
+	try:
+		legacy.unlink()
+	except OSError:
+		return
+	try:
+		legacy.parent.rmdir()
+	except OSError:
+		pass
+	print(f"Removed an old version: {legacy}")
+
+
+def install(update=False, name=None):
 	check_requirements()
-	target, desktop, service = installed_files()
+	target, desktop, service = installed_files(name)
 	for path in (target, desktop, service):
 		path.parent.mkdir(parents=True, exist_ok=True)
+	if not update and target.exists() and Path(__file__).resolve() != target.resolve() \
+			and not is_our_script(target):
+		sys.exit(f"Not installed: {target} exists and is not a copy of this script.\n"
+					 "Use --update to replace it, or --name NAME to install as another command.")
 	if Path(__file__).resolve() != target.resolve():
 		shutil.copyfile(__file__, target)
+	remove_legacy()
 	desktop.write_text(f"""[Desktop Entry]
 Name=Compose
 Comment=Search XCompose key mappings
@@ -340,38 +374,42 @@ X-Plasma-Request-Actions-Once=true
 	quoted = str(target).replace("\\", "\\\\").replace('"', '\\"')
 	service.write_text(f'[D-BUS Service]\nName={SERVICE}\nExec={PYTHON} "{quoted}"\n')
 	print(f"Installed:\n{target}\n{desktop}\n{service}")
-	print("Restart KRunner: kquitapp6 krunner; then press Alt+Space.")
+	if str(BIN) not in os.environ.get("PATH", "").split(os.pathsep):
+		print(f"Warning: {BIN} is not in PATH. Add it to PATH to use the compose-runner command.")
+	print("Restart KRunner: kquitapp6 krunner. Then press Alt+Space.")
+	print("You can delete the downloaded script. The installed copy can uninstall itself.")
 
 
-def uninstall():
-	files = installed_files()
+def uninstall(name=None):
+	files = installed_files(name)
 	for path in files:
 		try:
 			path.unlink()
 			print(f"Removed: {path}")
 		except FileNotFoundError:
 			print(f"Not installed: {path}")
-	try:
-		files[0].parent.rmdir()  # only succeeds when empty
-	except OSError:
-		pass
+	remove_legacy()
 	print("Restart KRunner: kquitapp6 krunner")
-	print("Stop a running runner: pkill -f compose-runner/compose-runner.py")
+	print(f"Stop a running runner: pkill -f {files[0]}")
 
 
 def main():
 	parser = argparse.ArgumentParser(description=__doc__)
 	mode = parser.add_mutually_exclusive_group()
-	mode.add_argument("--install", action="store_true")
+	mode.add_argument("--install", action="store_true", help="Install as a command into the bin directory")
+	mode.add_argument("--update", action="store_true", help="Install again and replace files that exist")
 	mode.add_argument("--uninstall", action="store_true")
 	mode.add_argument("--list", action="store_true", help="Export all mappings for Television")
 	mode.add_argument("--search", metavar="QUERY", help="Search without KRunner")
 	parser.add_argument("--file", type=Path, help="Override the root Compose file")
+	parser.add_argument("--name", metavar="NAME", help="Command name for --install/--uninstall (default: the script name)")
 	args = parser.parse_args()
 	if args.install:
-		install()
+		install(name=args.name)
+	elif args.update:
+		install(update=True, name=args.name)
 	elif args.uninstall:
-		uninstall()
+		uninstall(name=args.name)
 	elif args.list or args.search is not None:
 		for _, entry in Index(args.file).search(args.search or "", limit=None):
 			print(f"{entry.title} · {entry.codes}")
