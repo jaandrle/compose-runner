@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+. "$(dirname -- "${BASH_SOURCE[0]}")/"../.libs/bash-head.sh
+
+# depends on: tools
+declare -r git='git'
+
+# settings
+declare -r origin='git@jaandrle.cz:jaandrle/compose-runner.git'
+declare -r mirror='git@github.com:jaandrle/compose-runner.git'
+
+main() {
+	if isHelp "$@"; then
+		echoReadmeInfo ''
+		printf '\nMirrors the repository\nat %s\nto %s\n' "$origin" "$mirror"
+		return 0
+	fi
+	[[ $# -eq 0 ]] || die "Unexpected arguments: $*"
+
+	mirror_repository
+}
+
+# Subshell owns the temp dir lifecycle: the `EXIT` trap fires while `$work_dir` is still in scope.
+mirror_repository() (
+	local work_dir
+	work_dir=$(mktemp -d) || exit $?
+	trap 'rm -rf -- "$work_dir"' EXIT
+
+	# `--mirror` (not `--bare`): refs beyond branches/tags must match the destination exactly
+	"$git" clone --mirror "$origin" "$work_dir/repo.git" || exit $?
+	"$git" -C "$work_dir/repo.git" push --mirror "$mirror"
+)
+
+main "$@"
